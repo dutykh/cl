@@ -19,10 +19,75 @@ PREFIX="${PREFIX:-$HOME/.local}"
 UNINSTALL=0
 NO_COMPLETION=0
 LINK=0
+TMP_FILE=""
 
-say()  { printf '%s\n' "$*"; }
-warn() { printf 'install.sh: %s\n' "$*" >&2; }
-die()  { printf 'install.sh: error: %s\n' "$*" >&2; exit 1; }
+cleanup() {
+    if [ -n "$TMP_FILE" ]; then
+        rm -f "$TMP_FILE"
+    fi
+}
+trap cleanup EXIT
+
+use_colour_out() {
+    [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-}" != dumb ]
+}
+
+use_colour_err() {
+    [ -t 2 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-}" != dumb ]
+}
+
+say() { printf '%s\n' "$*"; }
+
+ok() {
+    if use_colour_out; then
+        printf '\033[1;32m✓\033[0m %s\n' "$*"
+    else
+        printf '✓ %s\n' "$*"
+    fi
+}
+
+warn() {
+    if use_colour_err; then
+        printf '\033[1;33m!\033[0m %s\n' "$*" >&2
+    else
+        printf 'install.sh: %s\n' "$*" >&2
+    fi
+}
+
+die() {
+    if use_colour_err; then
+        printf '\033[1;31m✗\033[0m %s\n' "$*" >&2
+    else
+        printf 'install.sh: error: %s\n' "$*" >&2
+    fi
+    exit 1
+}
+
+head_line() {
+    if use_colour_out; then
+        printf '\n\033[1m%s\033[0m\n' "$1"
+    else
+        printf '\n%s\n' "$1"
+    fi
+}
+
+step_line() {
+    if use_colour_out; then
+        printf '  \033[36m%-30s\033[0m \033[2m%s\033[0m\n' "$1" "$2"
+    else
+        printf '  %-30s %s\n' "$1" "$2"
+    fi
+}
+
+step_long() {
+    if use_colour_out; then
+        printf '  \033[36m%s\033[0m\n' "$1"
+        printf '  %-30s \033[2m%s\033[0m\n' "" "$2"
+    else
+        printf '  %s\n' "$1"
+        printf '  %-30s %s\n' "" "$2"
+    fi
+}
 
 usage() {
     cat <<'EOS'
@@ -41,8 +106,12 @@ EOS
 while [ $# -gt 0 ]; do
     case "$1" in
         --prefix)
-            [ $# -ge 2 ] || die "--prefix needs a folder, for example: --prefix /usr/local"
+            [ $# -ge 2 ] && [ -n "$2" ] || die "--prefix needs a folder, for example: --prefix /usr/local"
             PREFIX="$2"; shift 2 ;;
+        --prefix=*)
+            PREFIX="${1#--prefix=}"
+            [ -n "$PREFIX" ] || die "--prefix needs a folder, for example: --prefix /usr/local"
+            shift ;;
         --link)           LINK=1; shift ;;
         --uninstall)      UNINSTALL=1; shift ;;
         --no-completion)  NO_COMPLETION=1; shift ;;
@@ -57,31 +126,43 @@ ZSH_DIR="$PREFIX/share/zsh/site-functions"
 TARGET="$BIN_DIR/cl"
 USER_COMP="${XDG_DATA_HOME:-$HOME/.local/share}/bash-completion/completions"
 
+# Match shell hints to the user's login shell when it is zsh.
+USER_SHELL="bash"
+USER_RC_FILE=".bashrc"
+case "${SHELL:-}" in
+    */zsh)
+        USER_SHELL="zsh"
+        USER_RC_FILE=".zshrc"
+        ;;
+esac
+
 # A checkout is used only when this script runs from a file inside it. Piped
 # into bash, the script has no file, and the current folder must not be
 # mistaken for a checkout: the program is downloaded instead.
 SOURCE_DIR=""
 script="${BASH_SOURCE[0]:-}"
 if [ -n "$script" ] && [ -f "$script" ]; then
-    SOURCE_DIR=$(cd "$(dirname "$script")" && pwd)
+    SOURCE_DIR=$(CDPATH="" cd -- "$(dirname -- "$script")" && pwd)
 fi
 
 if [ "$UNINSTALL" -eq 1 ]; then
     removed=0
     if [ -f "$TARGET" ] || [ -L "$TARGET" ]; then
-        rm -f "$TARGET" && say "removed $TARGET" && removed=1
+        rm -f "$TARGET" && ok "removed $TARGET" && removed=1
     fi
     for candidate in "$COMP_DIR/cl" "$ZSH_DIR/_cl"; do
-        if [ -f "$candidate" ]; then rm -f "$candidate" && say "removed $candidate"; fi
+        if [ -f "$candidate" ] || [ -L "$candidate" ]; then
+            rm -f "$candidate" && ok "removed $candidate"
+        fi
     done
     # The completion in the user's own folder serves whichever cl is on the
     # PATH: it goes only when none is left.
-    if [ "$removed" -eq 1 ] && [ -f "$USER_COMP/cl" ] && ! command -v cl >/dev/null 2>&1; then
-        rm -f "$USER_COMP/cl" && say "removed $USER_COMP/cl"
+    if [ "$removed" -eq 1 ] && { [ -f "$USER_COMP/cl" ] || [ -L "$USER_COMP/cl" ]; } && ! command -v cl >/dev/null 2>&1; then
+        rm -f "$USER_COMP/cl" && ok "removed $USER_COMP/cl"
     fi
     [ "$removed" -eq 1 ] || warn "no cl found in $BIN_DIR"
     say ""
-    say "A line 'eval \"\$(cl --shell-init bash)\"' in ~/.bashrc, if you added one, stays there."
+    say "A line 'eval \"\$(cl --shell-init $USER_SHELL)\"' in ~/$USER_RC_FILE, if you added one, stays there."
     exit 0
 fi
 
@@ -91,49 +172,60 @@ if [ "$LINK" -eq 1 ]; then
     [ -n "$SOURCE_DIR" ] && [ -f "$SOURCE_DIR/cl" ] ||
         die "--link works from a checkout of the repository: git clone https://github.com/dutykh/cl"
     ln -sfn "$SOURCE_DIR/cl" "$TARGET"
-    say "linked $TARGET to $SOURCE_DIR/cl"
+    ok "linked $TARGET to $SOURCE_DIR/cl"
 elif [ -n "$SOURCE_DIR" ] && [ -f "$SOURCE_DIR/cl" ]; then
     # The new file takes the place of the old one in one step, so that a cl
     # at work never reads a half-written program.
-    tmp="$TARGET.tmp.$$"
-    cp "$SOURCE_DIR/cl" "$tmp"
-    chmod 0755 "$tmp"
-    mv -f "$tmp" "$TARGET"
-    say "installed $TARGET from this checkout"
+    TMP_FILE="$TARGET.tmp.$$"
+    cp "$SOURCE_DIR/cl" "$TMP_FILE"
+    chmod 0755 "$TMP_FILE"
+    mv -f "$TMP_FILE" "$TARGET"
+    TMP_FILE=""
+    ok "installed $TARGET from this checkout"
 else
     say "downloading cl from $REPO_RAW"
-    tmp="$TARGET.tmp.$$"
+    TMP_FILE="$TARGET.tmp.$$"
     if command -v curl >/dev/null 2>&1; then
-        curl -fsSL "$REPO_RAW/cl" -o "$tmp" || { rm -f "$tmp"; die "download failed"; }
+        curl -fsSL "$REPO_RAW/cl" -o "$TMP_FILE" || die "download failed"
     elif command -v wget >/dev/null 2>&1; then
-        wget -q "$REPO_RAW/cl" -O "$tmp" || { rm -f "$tmp"; die "download failed"; }
+        wget -q "$REPO_RAW/cl" -O "$TMP_FILE" || die "download failed"
     else
         die "curl or wget is needed to download the program"
     fi
-    if ! head -n1 "$tmp" | grep -q '^#!/usr/bin/env bash' || ! grep -q '^CL_VERSION=' "$tmp"; then
-        rm -f "$tmp"
+    if ! head -n1 "$TMP_FILE" | grep -q '^#!/usr/bin/env bash' || ! grep -q '^CL_VERSION=' "$TMP_FILE"; then
         die "the downloaded file does not look like cl"
     fi
-    chmod 0755 "$tmp"
-    mv -f "$tmp" "$TARGET"
-    say "installed $TARGET"
+    chmod 0755 "$TMP_FILE"
+    mv -f "$TMP_FILE" "$TARGET"
+    TMP_FILE=""
+    ok "installed $TARGET"
 fi
+
+install_completion() {
+    local shell=$1 dest=$2
+    TMP_FILE="$dest.tmp.$$"
+    if "$TARGET" --completion "$shell" > "$TMP_FILE" 2>/dev/null && [ -s "$TMP_FILE" ]; then
+        mv -f "$TMP_FILE" "$dest"
+        TMP_FILE=""
+        return 0
+    fi
+    rm -f "$TMP_FILE"
+    TMP_FILE=""
+    return 1
+}
 
 if [ "$NO_COMPLETION" -eq 0 ]; then
     # Always mkdir the full completion path: "$PREFIX/share" being writable
     # does not mean that bash-completion/completions exists underneath it.
-    if mkdir -p "$COMP_DIR" 2>/dev/null && [ -w "$COMP_DIR" ]; then
-        "$TARGET" --completion bash > "$COMP_DIR/cl" 2>/dev/null &&
-            say "bash completion installed in $COMP_DIR"
-    elif mkdir -p "$USER_COMP" 2>/dev/null && [ -w "$USER_COMP" ]; then
-        "$TARGET" --completion bash > "$USER_COMP/cl" 2>/dev/null &&
-            say "bash completion installed in $USER_COMP"
+    if mkdir -p "$COMP_DIR" 2>/dev/null && [ -w "$COMP_DIR" ] && install_completion bash "$COMP_DIR/cl"; then
+        ok "bash completion installed in $COMP_DIR"
+    elif mkdir -p "$USER_COMP" 2>/dev/null && [ -w "$USER_COMP" ] && install_completion bash "$USER_COMP/cl"; then
+        ok "bash completion installed in $USER_COMP"
     else
         warn "could not install the bash completion (no writable completions folder)"
     fi
-    if mkdir -p "$ZSH_DIR" 2>/dev/null && [ -w "$ZSH_DIR" ]; then
-        "$TARGET" --completion zsh > "$ZSH_DIR/_cl" 2>/dev/null &&
-            say "zsh completion installed in $ZSH_DIR (add it to fpath if zsh does not see it)"
+    if mkdir -p "$ZSH_DIR" 2>/dev/null && [ -w "$ZSH_DIR" ] && install_completion zsh "$ZSH_DIR/_cl"; then
+        ok "zsh completion installed in $ZSH_DIR (add it to fpath if zsh does not see it)"
     fi
 fi
 
@@ -153,16 +245,13 @@ case ":$PATH:" in
         say ""
         warn "$BIN_DIR is not on your PATH."
         say "Add it with:"
-        say "    echo 'export PATH=\"$BIN_DIR:\$PATH\"' >> ~/.bashrc"
-        say "    source ~/.bashrc"
+        say "    echo 'export PATH=\"$BIN_DIR:\$PATH\"' >> ~/$USER_RC_FILE"
+        say "    source ~/$USER_RC_FILE"
         ;;
 esac
 
-say ""
-say "Next steps:"
-say "    cl realpath README.md                     the full path, ready for Ctrl+V"
-say "    cl --doctor                               which way a copy goes on this machine"
-say "    echo 'eval \"\$(cl --shell-init bash)\"' >> ~/.bashrc"
-say "                                              aliases and functions after cl, and"
-say "                                              Ctrl+X Ctrl+W copies the line being typed"
-say "    cl --help                                 everything else"
+head_line "Next steps:"
+step_line "cl realpath README.md" "the full path, ready for Ctrl+V"
+step_line "cl --doctor" "which way a copy goes on this machine"
+step_line "cl --help" "everything else"
+step_long "echo 'eval \"\$(cl --shell-init $USER_SHELL)\"' >> ~/$USER_RC_FILE" "aliases, functions, and Ctrl+X Ctrl+W"

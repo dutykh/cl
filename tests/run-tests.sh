@@ -79,8 +79,9 @@ world() {
         ln -s "$STUB" "$W/bin/$s"
     done
     unset WAYLAND_DISPLAY DISPLAY TMUX SSH_CONNECTION SSH_CLIENT SSH_TTY CL_VIA CL_TIMEOUT CL_TTY \
-        CL_STUB_HANG CL_STUB_FAIL CL_STUB_COPYQ CL_STUB_LINGER CL_STUB_UNAME HC_TERMINAL_ID \
-        TERM_PROGRAM XDG_CURRENT_DESKTOP NO_COLOR 2> /dev/null || true
+        CL_STUB_HANG CL_STUB_FAIL CL_STUB_COPYQ CL_STUB_COPYQ_READ CL_STUB_LINGER CL_STUB_UNAME \
+        HC_TERMINAL_ID TERM_PROGRAM XDG_CURRENT_DESKTOP NO_COLOR CDPATH \
+        GHOSTTY_RESOURCES_DIR KITTY_WINDOW_ID WEZTERM_EXECUTABLE ALACRITTY_WINDOW_ID 2> /dev/null || true
     export PATH="$W/bin"
     # No case writes to a real terminal: the terminal is a file that cannot be
     # opened, unless a case names one.
@@ -159,6 +160,11 @@ eq() { [ "$1" = "$2" ]; }
 has() { case "$1" in *"$2"*) return 0 ;; esac; return 1; }
 lacks() { ! has "$1" "$2"; }
 
+T_USE_COLOUR=0
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-}" != dumb ]; then
+    T_USE_COLOUR=1
+fi
+
 run_case() {
     # run_case NAME DESCRIPTION: run the function t_NAME as one case.
     local name=$1 what=$2
@@ -170,11 +176,19 @@ run_case() {
     if "t_$name"; then :; fi
     if [ "$CASE_OK" -eq 1 ]; then
         PASS=$((PASS + 1))
-        printf 'ok    %-16s %s\n' "$name" "$what"
+        if [ "$T_USE_COLOUR" -eq 1 ]; then
+            printf '\033[1;32mok\033[0m    %-16s \033[2m%s\033[0m\n' "$name" "$what"
+        else
+            printf 'ok    %-16s %s\n' "$name" "$what"
+        fi
     else
         FAIL=$((FAIL + 1))
         FAILED_NAMES="$FAILED_NAMES $name"
-        printf 'FAIL  %-16s %s%s\n' "$name" "$what" "$CASE_WHY"
+        if [ "$T_USE_COLOUR" -eq 1 ]; then
+            printf '\033[1;31mFAIL\033[0m  %-16s %s%s\n' "$name" "$what" "$CASE_WHY"
+        else
+            printf 'FAIL  %-16s %s%s\n' "$name" "$what" "$CASE_WHY"
+        fi
         printf '      status %s\n      stdout: %s\n      stderr: %s\n' "$RC" "$OUT" "$ERR"
     fi
 }
@@ -184,7 +198,11 @@ skip_case() {
         case "$1" in *"$FILTER"*) ;; *) return ;; esac
     fi
     SKIP=$((SKIP + 1))
-    printf 'skip  %-16s %s\n' "$1" "$2"
+    if [ "$T_USE_COLOUR" -eq 1 ]; then
+        printf '\033[1;33mskip\033[0m  %-16s \033[2m%s\033[0m\n' "$1" "$2"
+    else
+        printf 'skip  %-16s %s\n' "$1" "$2"
+    fi
 }
 
 # ---------------------------------------------------------------------------
@@ -622,7 +640,7 @@ t_options() {
     run_cl -- printf 'after a double dash'
     expect "-- ends the options" eq "$(clip)" "after a double dash"
     run_cl --version
-    expect "--version prints the version first" eq "$OUT" "cl 1.0.0"
+    expect "--version prints the version first" eq "$OUT" "cl 1.1.0"
     run_cl --help
     expect "--help prints the usage" has "$OUT" "Usage:"
 }
@@ -660,11 +678,17 @@ t_completion() {
         COMP_WORDS=(cl --vi); COMP_CWORD=1; COMPREPLY=(); _cl; printf "%s\n" "${COMPREPLY[@]}"
         COMP_WORDS=(cl --via w); COMP_CWORD=2; COMPREPLY=(); _cl; printf "%s\n" "${COMPREPLY[@]}"
         COMP_WORDS=(cl -s prin); COMP_CWORD=2; COMPREPLY=(); _cl; printf "%s\n" "${COMPREPLY[@]}"
+        COMP_WORDS=(cl -qj " " git st); COMP_CWORD=4; _cl
+        COMP_WORDS=(cl --shell-init z); COMP_CWORD=2; COMPREPLY=(); _cl; printf "%s\n" "${COMPREPLY[@]}"
+        COMP_WORDS=(cl -qf f); COMP_CWORD=2; COMPREPLY=(sentinel); _cl; printf "qf=%s\n" "${COMPREPLY[*]}"
     ' 2>&1)
     expect "the wrapped command is completed as itself" has "$got" "offset=2"
     expect "an option with its argument is skipped" has "$got" "offset=3"
+    expect "a clustered -qj skips its separator" has "$got" "offset=3"
     expect "cl's options are offered" has "$got" "--via"
     expect "the routes after --via" has "$got" "wayland"
+    expect "--shell-init offers zsh" has "$got" "zsh"
+    expect "clustered -qf falls back to file completion" has "$got" "qf=sentinel"
     expect "command names in the place of the command" has "$got" "printf"
     if [ -e "$W/bin/zsh" ]; then
         cl --completion zsh > "$W/_cl"
@@ -739,6 +763,233 @@ t_open_line() {
     expect "the confirmation starts on a line of its own" has "$OUT" "no newline at the end${NL}✓ copied 1 line"
 }
 
+jpeg_file() {
+    printf '%s' '/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wAALCAAIABABAREA/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/9oACAEBAAA/AI6K/9k=' |
+        base64 -d > "$1"
+}
+
+t_blank_shape() {
+    world wl-copy wl-paste
+    export WAYLAND_DISPLAY=wayland-test
+    prefill "untouched"
+    run_cl -Q printf '\033[31m\033[0m\n\n'
+    expect "-Q on escape-only output gives 1" eq "$RC" 1
+    expect "clipboard untouched after -Q" eq "$(clip)" "untouched"
+    run_cl -m printf '\n\n'
+    expect "-m on blank lines gives 1" eq "$RC" 1
+    expect "clipboard untouched after -m" eq "$(clip)" "untouched"
+    run_cl -c printf '\n'
+    expect "-c on blank line gives 1" eq "$RC" 1
+    expect "clipboard untouched after -c" eq "$(clip)" "untouched"
+    run_cl -j ', ' printf '\033[0m\n'
+    expect "-j on escape-only output gives 1" eq "$RC" 1
+    expect "clipboard untouched after -j" eq "$(clip)" "untouched"
+}
+
+t_silent_raw() {
+    world wl-copy wl-paste
+    export WAYLAND_DISPLAY=wayland-test NO_COLOR=1
+    run_pty "$CL" -rs printf '\033[31mred\033[0m\n'
+    expect "raw bytes stay on clipboard" eq "$(clip | od -An -c | tr -d ' \n')" '033[31mred033[0m\n'
+    expect "preview strips escape codes" has "$OUT" "✓ copied 1 line, 13 characters: red"
+    expect "no raw escape code leaked to terminal" lacks "$OUT" "${ESC}[31m"
+}
+
+wait_for_types_empty() {
+    local i=0
+    while [ "$i" -lt 50 ]; do
+        [ -z "$(types_of 2> /dev/null)" ] && return 0
+        sleep 0.1
+        i=$((i + 1))
+    done
+    return 1
+}
+
+t_clear_binary() {
+    world wl-copy wl-paste
+    export WAYLAND_DISPLAY=wayland-test
+    png_file "$W/files/dot.png"
+    run_cl --clear-after 1 -f "$W/files/dot.png"
+    expect "picture copied with status 0" eq "$RC" 0
+    expect "picture is cleared after delay" wait_for_types_empty
+    printf 'pdf body' > "$W/files/doc.pdf"
+    run_cl --clear-after 1 -f "$W/files/doc.pdf"
+    expect "file list copied with status 0" eq "$RC" 0
+    expect "file list is cleared after delay" wait_for_types_empty
+    run_cl --clear-after 1 cat "$W/files/dot.png"
+    expect "piped picture copied" eq "$RC" 0
+    prefill "newer text"
+    sleep 2
+    expect "a newer copy replaces it and is left alone" eq "$(clip)" "newer text"
+}
+
+t_paste_edges() {
+    # Empty clipboard on macOS (pbpaste) exits 1.
+    world pbcopy pbpaste
+    export CL_STUB_UNAME=Darwin
+    run_cl -o
+    expect "empty macOS clipboard gives 1" eq "$RC" 1
+    # Empty clipboard on xsel exits 1.
+    world xsel
+    export DISPLAY=:9
+    run_cl -o
+    expect "empty xsel clipboard gives 1" eq "$RC" 1
+    # Fallback when wl-paste fails: x11 answers instead.
+    world wl-copy wl-paste xclip
+    export WAYLAND_DISPLAY=wayland-test DISPLAY=:9 CL_STUB_FAIL=wl-paste
+    prefill "via fallback"
+    run_cl -o
+    expect "paste falls back from failing wl-paste to xclip" eq "$RC" 0
+    expect "pasted text came from fallback" eq "$OUT" "via fallback"
+    # CopyQ primary selection picture reads selection, not clipboard.
+    world copyq
+    unset CL_STUB_FAIL
+    png_file "$W/files/dot.png"
+    mkdir -p "$CL_STUB_DIR/primary"
+    cp "$W/files/dot.png" "$CL_STUB_DIR/primary/image_png"
+    printf 'image/png\n' > "$CL_STUB_DIR/primary/types"
+    "$CL" -p -o > "$W/primary.png" 2> /dev/null
+    RC=$?
+    expect "primary image via CopyQ succeeds" eq "$RC" 0
+    expect "primary image bytes match" cmp -s "$W/files/dot.png" "$W/primary.png"
+    # Stray argument to -o is refused with a helpful hint.
+    run_cl -o notes.txt
+    expect "-o refuses stray arguments" eq "$RC" 125
+    expect "hint shows redirection" has "$ERR" "cl -o > file"
+}
+
+t_jpeg_dims() {
+    world wl-copy wl-paste
+    export WAYLAND_DISPLAY=wayland-test NO_COLOR=1
+    jpeg_file "$W/files/tiny.jpg"
+    run_pty "$CL" -f "$W/files/tiny.jpg"
+    expect "status 0" eq "$RC" 0
+    expect "real dimensions 16 x 8 reported, not 72 x 72 DPI" has "$OUT" "JPEG, 16 x 8"
+}
+
+t_leading_dash() {
+    world wl-copy wl-paste
+    export WAYLAND_DISPLAY=wayland-test
+    printf 'dash content' > "$W/files/-dashed.txt"
+    mkdir -p "$W/other"
+    (
+        cd "$W/files" || exit 1
+        export CDPATH="$W/other"
+        "$CL" -f -- -dashed.txt < /dev/null > "$W/out" 2> "$W/err"
+    )
+    RC=$?
+    expect "-f -- accepts a leading-dash filename with CDPATH set" eq "$RC" 0
+    expect "URI encodes the real file path" has "$(clip clipboard text/uri-list)" "$W/files/-dashed.txt"
+}
+
+t_via_errors() {
+    world
+    export DISPLAY=:9
+    run_cl --via x11 printf hi
+    expect "--via x11 without xclip/xsel gives 125" eq "$RC" 125
+    expect "reports missing xclip/xsel instead of xsel text-only" has "$ERR" "neither xclip nor xsel is installed"
+    run_cl --via wayland printf hi
+    expect "--via wayland without wl-copy gives 125" eq "$RC" 125
+    expect "reports wl-copy not installed" has "$ERR" "wl-copy is not installed"
+    run_cl --clear-after 0 printf hi
+    expect "--clear-after 0 refused" eq "$RC" 125
+    run_cl --status 300 < /dev/null
+    expect "--status 300 refused" eq "$RC" 125
+    run_cl --clear extra
+    expect "--clear refuses extra arguments" eq "$RC" 125
+    run_cl --doctor extra
+    expect "--doctor refuses extra arguments" eq "$RC" 125
+}
+
+t_terminal_limit() {
+    world
+    export CL_TTY="$W/tty"
+    # Exactly 786433 bytes (1 byte over 768 KB) must report 769 KB, not 768 KB.
+    head -c 786433 /dev/zero | tr '\000' 'a' > "$W/over"
+    IN="$W/over"
+    run_cl
+    expect "786433 bytes refused" eq "$RC" 125
+    expect "reports 769 KB rather than 768 KB" has "$ERR" "769 KB"
+}
+
+t_wayland_x11() {
+    world wl-copy wl-paste xclip
+    export WAYLAND_DISPLAY=wayland-test DISPLAY=:9 CL_STUB_FAIL=wl-copy
+    run_cl printf 'xclip on wayland'
+    expect "wl-copy failure falls back to xclip and passes wl-paste check" eq "$RC" 0
+    expect "xclip stored the text" eq "$(clip)" "xclip on wayland"
+    if [ "$HAVE_TIMEOUT" -eq 1 ]; then
+        local start end
+        export CL_STUB_HANG=wl-paste
+        start=$(date +%s 2> /dev/null || echo 0)
+        run_cl printf 'hanging wl-paste'
+        end=$(date +%s 2> /dev/null || echo 0)
+        expect "hanging wl-paste exits check promptly after 1 timeout" [ $((end - start)) -lt 5 ]
+        expect "copy still succeeds" eq "$RC" 0
+    fi
+}
+
+t_doctor_modes() {
+    world wl-copy wl-paste copyq
+    export XDG_CURRENT_DESKTOP=ubuntu:GNOME CL_STUB_COPYQ=off
+    run_cl --doctor
+    expect "status 0" eq "$RC" 0
+    expect "no leading comma when only desktop is set" lacks "$OUT" "Session     , desktop"
+    expect "names the desktop cleanly" has "$OUT" "Session     desktop ubuntu:GNOME"
+    expect "mentions CopyQ stopped in Notes" has "$OUT" "installed, not running"
+    export WAYLAND_DISPLAY=wayland-test
+    run_cl --via wayland -p --doctor
+    expect "shows forced route override" has "$OUT" "route forced to wayland (by --via)"
+    expect "shows primary selection heading" has "$OUT" "Routes (primary selection)"
+}
+
+t_shell_edges() {
+    world wl-copy wl-paste
+    export WAYLAND_DISPLAY=wayland-test
+    printf 'one\n' > "$W/files/a.txt"
+    local got
+    got=$(bash --norc --noprofile -c '
+        eval "$(cl --shell-init bash)"
+        myfn() { printf "a\nb\n"; printf "errline\n" >&2; }
+        cl --via 2> /dev/null; printf "<via:%s>" "$?"
+        cl -qf "'"$W/files/a.txt"'" > /dev/null 2>&1; printf "<qf:%s>" "$?"
+        cl -qj "," myfn > /dev/null 2>&1; printf "<qj:%s>" "$?"
+        cl -qje myfn > /dev/null 2>&1; printf "<qje:%s>" "$?"
+        cl --status 2 myfn > /dev/null 2>&1; printf "<st:%s>" "$?"
+    ' 2> /dev/null)
+    expect "missing arg to --via returns 125" has "$got" "<via:125>"
+    expect "clustered -qf delegates to cl -f" has "$got" "<qf:0>"
+    expect "clustered -qj runs function and joins" has "$got" "<qj:0>"
+    expect "clustered -qje does not merge stderr" has "$got" "<qje:0>"
+    expect "last copy joined with e without stderr" eq "$(clip)" "aeb"
+    expect "--status with a function is rejected with 125" has "$got" "<st:125>"
+    expect "no shell temp file left behind" eq "$(ls -A "$TMPDIR")" ""
+}
+
+t_shell_zsh() {
+    world wl-copy wl-paste
+    export WAYLAND_DISPLAY=wayland-test
+    run_cl --shell-init zsh
+    expect "--shell-init zsh succeeds" eq "$RC" 0
+    expect "defines zle copy widget" has "$OUT" "bindkey '^X^W' __cl_copy_line"
+    if [ -e "$W/bin/zsh" ]; then
+        printf '%s\n' "$OUT" > "$W/init.zsh"
+        expect "zsh shell-init parses cleanly" zsh -n "$W/init.zsh"
+        local got
+        got=$(zsh -f -c '
+            eval "$(cl --shell-init zsh)"
+            alias greet="printf hello"
+            myfn() { printf "from zsh\n"; }
+            badfn() { echo oops; return 5; }
+            cl greet > /dev/null; printf "<%s>" "$?"
+            cl -c myfn > /dev/null; printf "<%s>" "$?"
+            cl badfn > /dev/null; printf "<%s>" "$?"
+        ' 2> /dev/null)
+        expect "zsh wrapper returns statuses" eq "$got" "<0><0><5>"
+        expect "zsh function copy with -c" eq "$(clip)" "\$ myfn${NL}from zsh"
+    fi
+}
+
 # ---------------------------------------------------------------------------
 
 printf 'cl test suite, bash %s\n' "$BASH_VERSION"
@@ -807,8 +1058,40 @@ if [ "$HAVE_PY" -eq 1 ]; then
 else
     skip_case open_line "needs python3 for a pseudo-terminal"
 fi
+run_case blank_shape "-Q, -c, -m and -j copy nothing when output is only blanks or escapes"
+if [ "$HAVE_PY" -eq 1 ]; then
+    run_case silent_raw "-rs keeps raw bytes while stripping escapes from the preview"
+else
+    skip_case silent_raw "needs python3 for a pseudo-terminal"
+fi
+run_case clear_binary "--clear-after clears copied pictures and file lists too"
+run_case paste_edges "-o handles empty macOS/xsel, falls back on failure, and reads primary images"
+if [ "$HAVE_PY" -eq 1 ]; then
+    run_case jpeg_dims "JPEG descriptions report pixel dimensions, not JFIF DPI"
+else
+    skip_case jpeg_dims "needs python3 for a pseudo-terminal"
+fi
+run_case leading_dash "-f -- accepts leading-dash filenames and ignores CDPATH"
+run_case via_errors "--via reports missing tools clearly and bad numbers or extra args fail"
+run_case terminal_limit "a text 1 byte over 768 KB reports 769 KB"
+run_case wayland_x11 "xclip fallback on Wayland passes wl-paste check and avoids hanging"
+run_case doctor_modes "--doctor handles desktop-only sessions, --via overrides and -p"
+if [ "${BASH_VERSINFO[0]}" -ge 4 ]; then
+    run_case shell_edges "the bash wrapper handles clustered options, missing args and clean temp files"
+else
+    skip_case shell_edges "the shell additions need bash 4 or newer"
+fi
+run_case shell_zsh "--shell-init zsh emits valid zsh additions and runs aliases/functions"
 
-printf '\n%s passed, %s failed, %s skipped\n' "$PASS" "$FAIL" "$SKIP"
+if [ "$T_USE_COLOUR" -eq 1 ]; then
+    if [ "$FAIL" -gt 0 ]; then
+        printf '\n\033[1;31m%s passed, %s failed, %s skipped\033[0m\n' "$PASS" "$FAIL" "$SKIP"
+    else
+        printf '\n\033[1;32m%s passed\033[0m, %s failed, %s skipped\n' "$PASS" "$FAIL" "$SKIP"
+    fi
+else
+    printf '\n%s passed, %s failed, %s skipped\n' "$PASS" "$FAIL" "$SKIP"
+fi
 if [ "$FAIL" -gt 0 ]; then
     printf 'failed:%s\n' "$FAILED_NAMES"
     exit 1

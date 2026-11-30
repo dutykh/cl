@@ -147,7 +147,7 @@ case "$prog" in
         done
         case "$mode" in
             input) cat > "$tmp"; set_sel "$sel" UTF8_STRING "$tmp" ;;
-            output) get_sel "$sel" text ;;
+            output) get_sel "$sel" text || true ;;
             clear) clear_sel "$sel" ;;
         esac
         ;;
@@ -184,7 +184,7 @@ case "$prog" in
         esac
         ;;
     pbcopy) cat > "$tmp"; set_sel clipboard text/plain "$tmp" ;;
-    pbpaste) get_sel clipboard text ;;
+    pbpaste) get_sel clipboard text || true ;;
     tmux)
         case "${1:-}" in
             -V) echo "tmux 3.5a (stub)" ;;

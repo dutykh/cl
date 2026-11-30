@@ -41,6 +41,11 @@ jobs:
           ./cl --help > /dev/null
           ./cl --completion bash | bash -n
           ./cl --shell-init bash | bash -n
+          ./cl --shell-init zsh > /dev/null
+          if command -v zsh > /dev/null 2>&1; then
+            ./cl --completion zsh | zsh -n
+            ./cl --shell-init zsh | zsh -n
+          fi
           ./cl --doctor
 
   macos-bash-3-2:
@@ -65,12 +70,14 @@ jobs:
       - uses: actions/checkout@v7
       - name: Install into a scratch prefix, run, uninstall
         run: |
-          ./install.sh --prefix "$RUNNER_TEMP/prefix"
+          ./install.sh --prefix="$RUNNER_TEMP/prefix"
           "$RUNNER_TEMP/prefix/bin/cl" --version
           test -s "$RUNNER_TEMP/prefix/share/bash-completion/completions/cl"
           test -s "$RUNNER_TEMP/prefix/share/zsh/site-functions/_cl"
           ./install.sh --prefix "$RUNNER_TEMP/prefix" --uninstall
           test ! -e "$RUNNER_TEMP/prefix/bin/cl"
+          test ! -e "$RUNNER_TEMP/prefix/share/bash-completion/completions/cl"
+          test ! -e "$RUNNER_TEMP/prefix/share/zsh/site-functions/_cl"
           ./install.sh --prefix "$RUNNER_TEMP/prefix" --link
           test -L "$RUNNER_TEMP/prefix/bin/cl"
           "$RUNNER_TEMP/prefix/bin/cl" --version
